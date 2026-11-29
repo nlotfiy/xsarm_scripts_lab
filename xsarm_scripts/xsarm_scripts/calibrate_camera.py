@@ -16,6 +16,13 @@ kinematics from the joint angles (in the base frame). The camera pose is the rig
 that best maps the first set of points onto the second (least squares). Record 6 to 10 points
 spread over the space where the blocks and the bin are, at different heights, not on one line.
 
+Where the tag is on the arm: by default it is centred on the top face of the wrist-rotate
+bracket, (-21.4, 0, 35.2) mm in `ee_arm_link` (the Interbotix tag mount, a plate on that face,
+is `--tag-offset -0.017 0 0.04155`). For a tag stuck elsewhere give the link it is fixed to and
+its centre in that link's frame (`--tag-link wrist_link --tag-offset X Y Z`), or let the
+calibration estimate the offset (`--fit-offset`; turn the wrist a lot between the points, both
+wrist joints by 45 deg or more, or the offset cannot be told from the camera's position).
+
 Keys in the camera window: SPACE record a point, u undo the last one, d done, q quit without
 saving. The result is printed and saved (default ~/pick_place_lab/camera_calibration.yaml).
 """
@@ -29,9 +36,9 @@ import cv2
 import numpy as np
 
 from xsarm_scripts.vision.tags import (
-    CameraFeed, default_calibration_path, fit_rigid_transform, fit_scale, format_matrix,
-    GRIPPER_TAG_SIZE,
-    gripper_tag_id, rpy_from_matrix, save_calibration, station_number, TAG_IN_EE_ARM_LINK)
+    CameraFeed, default_calibration_path, fit_rigid_transform, fit_scale, fit_with_offset,
+    format_matrix, GRIPPER_TAG_SIZE, gripper_tag_id, rotation_spread, rpy_from_matrix,
+    save_calibration, station_number, TAG_IN_EE_ARM_LINK)
 
 WINDOW = 'calibrate_camera'
 MIN_POINTS = 4
@@ -39,6 +46,7 @@ CAPTURE_TIME = 1.0       # [s] the tag and the joints are averaged over this lon
 MIN_SIGHTINGS = 4        # frames with the tag needed within CAPTURE_TIME
 MAX_TAG_SPREAD = 0.003   # [m] tag moved more than this while recording: arm not still
 MAX_JOINT_SPREAD = 0.01  # [rad]
+MIN_ROTATION_SPREAD = 0.25  # rotation_spread below which --fit-offset keeps the given offset
 
 
 def ask(prompt, interactive):
@@ -49,20 +57,24 @@ def ask(prompt, interactive):
 
 
 class Calibration:
-    def __init__(self, bot, feed, detector, tag_id, geometry, ee_link):
+    def __init__(self, bot, feed, detector, tag_id, geometry, tag_link,
+                 tag_offset=TAG_IN_EE_ARM_LINK, fit_offset=False):
         self.bot = bot
         self.feed = feed
         self.detector = detector
         self.tag_id = tag_id
         self.geometry = geometry
-        self.ee_link = ee_link
-        self.points = []  # dicts: camera, base, joints
+        self.tag_link = tag_link
+        self.given_offset = np.asarray(tag_offset, float)
+        self.offset = self.given_offset.copy()  # in use: given, or fitted
+        self.fit_offset = fit_offset
+        self.offset_fitted = False
+        self.points = []  # dicts: camera, base, joints, link (4x4 pose of tag_link)
         self.fit = None   # (T_base_camera, residuals)
 
-    def tag_in_base(self, joints):
+    def link_pose(self, joints):
         names = self.bot.arm.group_info.joint_names
-        T = self.geometry.link_transforms(dict(zip(names, joints)))[self.ee_link]
-        return T[:3, :3] @ TAG_IN_EE_ARM_LINK + T[:3, 3]
+        return self.geometry.link_transforms(dict(zip(names, joints)))[self.tag_link]
 
     def record(self, show):
         """Average the tag and the joints over CAPTURE_TIME; return an error string or None."""
@@ -86,18 +98,24 @@ class Calibration:
                 np.ptp(joints, axis=0).max() > MAX_JOINT_SPREAD:
             return 'the arm moved while recording; hold it still'
         q = joints.mean(axis=0)
-        self.points.append({'camera': seen.mean(axis=0), 'base': self.tag_in_base(q),
-                            'joints': q})
+        self.points.append({'camera': seen.mean(axis=0), 'joints': q, 'link': self.link_pose(q)})
         self.refit()
         return None
 
     def refit(self):
+        cam = np.array([p['camera'] for p in self.points])
+        links = [p['link'] for p in self.points]
+        self.offset, self.offset_fitted = self.given_offset.copy(), False
+        if self.fit_offset and len(self.points) >= 5 and \
+                rotation_spread(links) >= MIN_ROTATION_SPREAD:
+            _, _, self.offset = fit_with_offset(cam, links, self.given_offset)
+            self.offset_fitted = True
+        for p in self.points:
+            p['base'] = p['link'][:3, :3] @ self.offset + p['link'][:3, 3]
         if len(self.points) < 3:
             self.fit = None
             return
-        cam = np.array([p['camera'] for p in self.points])
-        base = np.array([p['base'] for p in self.points])
-        self.fit = fit_rigid_transform(cam, base)
+        self.fit = fit_rigid_transform(cam, np.array([p['base'] for p in self.points]))
 
     def spread(self):
         """Second largest standard deviation of the points [m]: small when they lie on a line."""
@@ -147,6 +165,14 @@ def report(cal, tag_size, station, out):
     if errors.max() > 10:
         worst = int(errors.argmax()) + 1
         print(f'WARNING: point {worst} is off by {errors.max():.0f} mm; consider undoing it.')
+    spread = rotation_spread([p['link'] for p in cal.points])
+    o = cal.offset * 1000
+    print(f'\nTag centre in {cal.tag_link}: ({o[0]:+.1f}, {o[1]:+.1f}, {o[2]:+.1f}) mm, '
+          + ('fitted' if cal.offset_fitted else 'as given'))
+    if cal.fit_offset and not cal.offset_fitted:
+        print(f'WARNING: --fit-offset needs at least 5 points with the wrist turned more '
+              f'(rotation spread {spread:.2f}, needs {MIN_ROTATION_SPREAD}); the offset given '
+              'was used.')
     save_calibration(out, {
         'station': station,
         'date': datetime.datetime.now().isoformat(timespec='seconds'),
@@ -154,6 +180,10 @@ def report(cal, tag_size, station, out):
         'child_frame': 'camera_color_optical_frame',
         'tag_id': cal.tag_id,
         'tag_size': tag_size,
+        'tag_link': cal.tag_link,
+        'tag_offset': [round(float(v), 5) for v in cal.offset],
+        'tag_offset_fitted': cal.offset_fitted,
+        'rotation_spread': round(spread, 3),
         'T_base_camera': [[round(float(v), 6) for v in row] for row in T],
         'position': [round(float(v), 4) for v in T[:3, 3]],
         'rpy_deg': [round(float(v), 2) for v in (roll, pitch, yaw)],
@@ -178,6 +208,16 @@ def main():
                         help='edge of the black square [m] (default %(default)s)')
     parser.add_argument('--out', default=default_calibration_path(),
                         help='where to save the result (default %(default)s)')
+    parser.add_argument('--tag-link', default='ee_arm_link',
+                        help='link the gripper tag is fixed to (default %(default)s; a tag on '
+                             'the wrist-rotate motor body is on wrist_link)')
+    parser.add_argument('--tag-offset', type=float, nargs=3, metavar=('X', 'Y', 'Z'),
+                        default=None,
+                        help='tag centre in the frame of --tag-link [m] (default: centred on '
+                             'the top face of the wrist-rotate bracket, -0.0214 0 0.0352 in '
+                             'ee_arm_link; the Interbotix tag mount is -0.017 0 0.04155)')
+    parser.add_argument('--fit-offset', action='store_true',
+                        help='estimate the tag offset too (turn the wrist a lot between points)')
     parser.add_argument('--robot-model', default='vx300s')
     parser.add_argument('--keep-torque', action='store_true',
                         help='do not switch the torque off (the arm is moved some other way, '
@@ -205,7 +245,11 @@ def main():
                      'running (and on the same ROS_DOMAIN_ID)?')
         detector = feed.detector({tag_id: args.tag_size})
         geometry = RobotGeometry(generate_urdf(args.robot_model, args.robot_model))
-        cal = Calibration(bot, feed, detector, tag_id, geometry, f'{args.robot_model}/ee_arm_link')
+        if args.tag_offset is None and args.tag_link != 'ee_arm_link' and not args.fit_offset:
+            sys.exit('Give --tag-offset (or --fit-offset) for a tag on another link.')
+        offset = TAG_IN_EE_ARM_LINK if args.tag_offset is None else args.tag_offset
+        cal = Calibration(bot, feed, detector, tag_id, geometry,
+                          f'{args.robot_model}/{args.tag_link}', offset, args.fit_offset)
 
         if not args.keep_torque:
             if ask('\nHOLD THE ARM by the forearm and the gripper: it drops when the torque goes '

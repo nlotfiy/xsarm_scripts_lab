@@ -22,13 +22,17 @@ import yaml
 
 FAMILY = 'tag36h11'
 GRIPPER_TAG_SIZE = 0.020  # [m] edge of the black square
-BLOCK_TAG_SIZE = 0.035
+BLOCK_TAG_SIZE = 0.025  # station 1's block tag 11 (Nima, 2026-11-29)
 IMAGE_TOPIC = '/camera/camera/color/image_raw'
 INFO_TOPIC = '/camera/camera/color/camera_info'
 
-# position of the centre of the gripper tag in ee_arm_link (the `ar_tag` joint of the
-# Interbotix description, urdf/ar_tag.urdf.xacro)
-TAG_IN_EE_ARM_LINK = np.array([-0.017, 0.0, 0.04155])
+# centre of the gripper tag in ee_arm_link (calibrate_camera --tag-link, --tag-offset,
+# --fit-offset for other places). The lab stations stick the tag on the top face of the
+# wrist-rotate bracket (gripper_link, turns with joint 6): that face is at z = +35.2 mm and
+# x = -42.8..0 mm in ee_arm_link (link meshes), so a tag centred on it is at (-21.4, 0, 35.2) mm.
+TAG_IN_EE_ARM_LINK = np.array([-0.0214, 0.0, 0.0352])
+# the Interbotix tag mount (`ar_tag` joint of urdf/ar_tag.urdf.xacro), a plate on that face
+INTERBOTIX_TAG_MOUNT = np.array([-0.017, 0.0, 0.04155])
 
 
 def station_number(given=None):
@@ -70,7 +74,9 @@ class TagDetector:
         self.default_size = default_size
         self.dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
         self.parameters = cv2.aruco.DetectorParameters_create()
-        self.parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+        # on rendered tags 20-60 px across, AprilTag refinement on the enlarged image puts the
+        # tag within 0.4 mm (median) of the truth, sub-pixel refinement 2.6 mm
+        self.parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_APRILTAG
         self.scales = [1] if upsample == 1 else [upsample, 1]
 
     def size_of(self, tag_id):
@@ -152,6 +158,40 @@ def fit_rigid_transform(points_a, points_b):
     T[:3, :3] = R
     T[:3, 3] = cb - R @ ca
     return T, b - (a @ R.T + T[:3, 3])
+
+
+def rotation_spread(link_transforms):
+    """
+    How well the link's orientations pin down a point fixed on the link: the smallest singular
+    value of the stacked (R_i - mean R), per point [rad, roughly]. Below about 0.25 the point's
+    offset cannot be told apart from the camera's own position (the wrist barely turned).
+    """
+    R = np.array([T[:3, :3] for T in link_transforms])
+    M = (R - R.mean(axis=0)).reshape(-1, 3)
+    return float(np.linalg.svd(M, compute_uv=False)[-1] / np.sqrt(len(R)))
+
+
+def fit_with_offset(points_camera, link_transforms, offset, iterations=200):
+    """
+    Fit the camera pose and the tag's offset on its link together (alternating least squares).
+
+    Model: T_base_link_i @ offset = T_base_camera @ p_camera_i.
+
+    :param points_camera: Nx3 tag centres seen by the camera
+    :param link_transforms: N 4x4 poses of the tag's link in the base frame (forward kinematics)
+    :param offset: starting guess of the tag centre in the link frame
+    :return: (T_base_camera, residuals Nx3, offset)
+    """
+    cam = np.asarray(points_camera, float)
+    Rs = np.array([T[:3, :3] for T in link_transforms])
+    ts = np.array([T[:3, 3] for T in link_transforms])
+    o = np.asarray(offset, float).copy()
+    for _ in range(iterations):
+        T, _ = fit_rigid_transform(cam, Rs @ o + ts)
+        target = cam @ T[:3, :3].T + T[:3, 3] - ts          # = R_i o for every point
+        o = np.linalg.lstsq(Rs.reshape(-1, 3), target.ravel(), rcond=None)[0]
+    T, residuals = fit_rigid_transform(cam, Rs @ o + ts)
+    return T, residuals, o
 
 
 def fit_scale(points_a, points_b):
