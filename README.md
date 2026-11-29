@@ -10,11 +10,16 @@ development commit this copy was made from.
 
     git clone https://github.com/nlotfiy/xsarm_scripts_lab.git
     cd xsarm_scripts_lab
-    sudo ./install_lab_computer.sh --domain-id 11      # a different number on every computer
+    sudo ./install_lab_computer.sh --domain-id 11 --station 1   # different numbers on every computer
 
 Everything goes in system locations (`/opt/ros/humble`, `/opt/interbotix_ws`,
 `/etc/ros2_lab.bash`), so every account gets ROS 2 and the arm in each new terminal.
 Re-run the same command after `git pull` to update.
+
+`--station S` sets `XSARM_STATION`: the AprilTag on this arm's gripper is id 10*S and the
+blocks are 10*S+1 to 10*S+9 (tag36h11; 20 mm gripper tag, 35 mm block tags). The install also
+puts in the RealSense camera driver and its udev rules. The D455 must be on a USB 3 port **and
+cable**: `lsusb -t` must show it at 5000M; at 480M it enumerates but sends no frames.
 
 **Work envelope:** one per lab computer, in `/etc/xsarm_scripts/work_envelope.yaml`. Every
 user's scripts read it; only members of the group `xsarm-admin` may change it. Add instructors
@@ -51,6 +56,17 @@ The work envelope that holds is always the station's: `arm.launch.py` publishes 
 computer's envelope file, and the supervisor uses it wherever the script runs (its start-up log
 says `Work envelope (from <lab computer>, /etc/xsarm_scripts/work_envelope.yaml): ...`). If the
 driver was started some other way, the script warns and falls back to its own computer's file.
+
+## Pick and place lab (camera)
+
+    ros2 launch xsarm_scripts arm.launch.py robot_model:=vx300s
+    ros2 launch xsarm_scripts camera.launch.py
+    ros2 run xsarm_scripts calibrate_camera    # torque off, hand-guide the gripper tag; SPACE records
+    ros2 run xsarm_scripts find_object         # block tag poses in the camera frame
+    ros2 run xsarm_scripts pick_place --init   # then fill in ~/pick_place_lab/pick_place.yaml
+    ros2 run xsarm_scripts pick_place --step
+
+The full procedure is `docs/pick_place_lab.md` in the development repo.
 
 Both clocks must be NTP-synchronised (`timedatectl`): the supervisor stops on lost feedback
 by the age of the joint states' time stamps.

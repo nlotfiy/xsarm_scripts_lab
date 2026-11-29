@@ -84,7 +84,8 @@ deps = ['rclpy', 'launch', 'launch_ros', 'ament_index_python', 'std_msgs', 'std_
         'sensor_msgs', 'geometry_msgs', 'interbotix_xs_msgs', 'interbotix_xs_modules',
         'interbotix_common_modules', 'interbotix_xs_sdk', 'interbotix_xsarm_control',
         'interbotix_xsarm_descriptions', 'urdfdom_py', 'xacro', 'python3-numpy',
-        'python3-scipy', 'python3-yaml', 'python3-tk']
+        'python3-scipy', 'python3-yaml', 'python3-tk', 'python3-opencv',
+        'realsense2_camera']
 text = open(path).read()
 text = re.sub(r'\n(\s*<(exec|test)_depend>[^<]*</(exec|test)_depend>\n?)+\s*\n(?=\s*<export>)',
               '\n\n' + ''.join(f'  <exec_depend>{d}</exec_depend>\n' for d in deps) + '\n',

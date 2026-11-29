@@ -11,7 +11,7 @@
 #   --keep-ros   leave the ROS 2 apt packages installed; remove only the Interbotix/lab parts.
 #
 # Removed system-wide: /opt/interbotix_ws, /etc/ros2_lab.bash (and its line in
-# /etc/bash.bashrc), the Interbotix udev rules, modern_robotics in /usr/local, and (unless
+# /etc/bash.bashrc), the Interbotix and RealSense udev rules, modern_robotics in /usr/local, and (unless
 # --keep-ros) every ros-humble-* package, the ROS apt source and the rosdep configuration.
 # The work envelope in /etc/xsarm_scripts is kept.
 set -euo pipefail
@@ -56,7 +56,7 @@ done
 
 echo "== system-wide Interbotix and lab install"
 rm -rf /opt/interbotix_ws
-rm -f /etc/ros2_lab.bash /etc/udev/rules.d/99-interbotix-udev.rules
+rm -f /etc/ros2_lab.bash /etc/udev/rules.d/99-interbotix-udev.rules /etc/udev/rules.d/99-realsense-libusb.rules
 sed -i '\@/etc/ros2_lab.bash@d' /etc/bash.bashrc
 udevadm control --reload-rules
 pip3 uninstall -y --quiet modern_robotics 2>/dev/null || true

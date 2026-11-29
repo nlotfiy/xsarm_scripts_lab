@@ -33,6 +33,9 @@ setup(
             'estop = xsarm_scripts.estop:main',
             'envelope_server = xsarm_scripts.envelope_server:main',
             'supervised_demo = xsarm_scripts.supervised_demo:main',
+            'calibrate_camera = xsarm_scripts.calibrate_camera:main',
+            'find_object = xsarm_scripts.find_object:main',
+            'pick_place = xsarm_scripts.pick_place:main',
         ],
     },
 )

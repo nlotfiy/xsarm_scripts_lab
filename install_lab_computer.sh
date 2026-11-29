@@ -2,11 +2,13 @@
 # Install ROS 2 Humble, the Interbotix arm packages and the lab copy of xsarm_scripts on an
 # Ubuntu 22.04 lab computer, for every user account on it.
 #
-#   sudo ./install_lab_computer.sh --domain-id N [--admin USER]... [--pkg DIR]
+#   sudo ./install_lab_computer.sh --domain-id N --station S [--admin USER]... [--pkg DIR]
 #
 #   --domain-id N  ROS_DOMAIN_ID of this computer (1-101), different on every lab computer: an
 #                  arm answers only to computers on its domain, so students cannot move each
 #                  other's arms, and the instructor reaches station N with `export ROS_DOMAIN_ID=N`.
+#   --station S    station number (1-25): the AprilTag on this arm's gripper is id 10*S and the
+#                  blocks are 10*S+1 to 10*S+9 (calibrate_camera, find_object read XSARM_STATION).
 #   --admin USER   account that may change the work envelope (added to the group xsarm-admin;
 #                  takes effect at its next login). Repeat for each instructor. Accounts added
 #                  on an earlier run stay members.
@@ -18,6 +20,7 @@
 #   /opt/interbotix_ws         Interbotix sources + xsarm_scripts, built into install/
 #   /usr/local/lib/python3.10  modern_robotics (pip, system-wide)
 #   /etc/udev/rules.d          Interbotix udev rules (/dev/ttyDXL, serial ports readable by all)
+#                              and Intel RealSense rules (station camera, D455)
 #   /etc/ros2_lab.bash         environment, sourced for every user from /etc/bash.bashrc
 #   /etc/xsarm_scripts/work_envelope.yaml   the arm's work envelope: read by every user,
 #                              changed only by members of the group xsarm-admin
@@ -31,6 +34,7 @@ ENVELOPE=/etc/xsarm_scripts/work_envelope.yaml
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PKG="$HERE/xsarm_scripts"
 DOMAIN_ID=""
+STATION=""
 ADMINS=()
 
 # the Interbotix commits the lab package was tested with
@@ -44,6 +48,7 @@ declare -A REPOS=(
 while [ $# -gt 0 ]; do
   case "$1" in
     --domain-id) DOMAIN_ID="$2"; shift 2 ;;
+    --station) STATION="$2"; shift 2 ;;
     --admin) ADMINS+=("$2"); shift 2 ;;
     --pkg) PKG="$(cd "$2" && pwd)"; shift 2 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
@@ -55,6 +60,8 @@ done
 [ "$VERSION_CODENAME" = jammy ] || { echo "ROS 2 Humble needs Ubuntu 22.04 (jammy)" >&2; exit 1; }
 [[ "$DOMAIN_ID" =~ ^[0-9]+$ ]] && [ "$DOMAIN_ID" -ge 1 ] && [ "$DOMAIN_ID" -le 101 ] || \
   { echo "give this computer's ROS_DOMAIN_ID: --domain-id N (1-101)" >&2; exit 2; }
+[[ "$STATION" =~ ^[0-9]+$ ]] && [ "$STATION" -ge 1 ] && [ "$STATION" -le 25 ] || \
+  { echo "give this computer's station number: --station S (1-25)" >&2; exit 2; }
 for user in "${ADMINS[@]}"; do
   id "$user" >/dev/null 2>&1 || { echo "--admin: no account $user" >&2; exit 2; }
 done
@@ -79,6 +86,7 @@ fi
 apt-get update
 apt-get install -y ros-humble-desktop ros-dev-tools python3-rosdep python3-pip \
   python3-colcon-common-extensions python3-numpy python3-scipy python3-yaml python3-transforms3d python3-tk \
+  python3-opencv ros-humble-realsense2-camera \
   ros-humble-ros2-control-test-assets   # interbotix_xs_ros_control needs it but does not declare it
 
 echo "== 2. modern_robotics, system-wide (the Interbotix installer puts it in ~/.local)"
@@ -106,6 +114,8 @@ cp -r "$PKG" "$WS/src/xsarm_scripts"
 echo "== 5. udev rules"
 cp "$WS/src/interbotix_ros_core/interbotix_ros_xseries/interbotix_xs_sdk/99-interbotix-udev.rules" \
   /etc/udev/rules.d/
+# the RealSense ROS packages do not install these (copy of librealsense config/, v2.58)
+cp "$HERE/udev/99-realsense-libusb.rules" /etc/udev/rules.d/
 udevadm control --reload-rules && udevadm trigger
 
 echo "== 6. dependencies (rosdep) and build"
@@ -125,6 +135,7 @@ echo "== 7. environment for every user ($ENV_FILE)"
   echo "source /opt/ros/humble/setup.bash"
   echo "source $WS/install/setup.bash"
   echo "export ROS_DOMAIN_ID=$DOMAIN_ID"
+  echo "export XSARM_STATION=$STATION"
   echo "export XSARM_WORK_ENVELOPE=$ENVELOPE"
 } > "$ENV_FILE"
 chmod 644 "$ENV_FILE"
@@ -154,6 +165,6 @@ if command -v ufw >/dev/null && ufw status | grep -q 'Status: active'; then
 fi
 
 echo
-echo "Done (ROS_DOMAIN_ID=$DOMAIN_ID). Open a new terminal (any user) and check:  ros2 pkg prefix xsarm_scripts"
+echo "Done (ROS_DOMAIN_ID=$DOMAIN_ID, station $STATION). Open a new terminal (any user) and check:  ros2 pkg prefix xsarm_scripts"
 echo "May change the work envelope (group xsarm-admin): $(getent group xsarm-admin | cut -d: -f4)"
 [ -f "$ENVELOPE" ] || echo "No work envelope yet: a member of xsarm-admin sets it with 'ros2 run xsarm_scripts work_envelope'."
