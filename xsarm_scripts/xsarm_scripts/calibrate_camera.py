@@ -25,6 +25,12 @@ wrist joints by 45 deg or more, or the offset cannot be told from the camera's p
 
 Keys in the camera window: SPACE record a point, u undo the last one, d done, q quit without
 saving. The result is printed and saved (default ~/pick_place_lab/camera_calibration.yaml).
+
+`--refit FILE` recomputes a saved calibration without the arm or the camera, e.g. with another
+tag size (the camera positions of the points scale with it) or tag offset:
+
+    ros2 run xsarm_scripts calibrate_camera --refit ~/pick_place_lab/camera_calibration.yaml \
+        --tag-size 0.0192
 """
 
 import argparse
@@ -50,6 +56,7 @@ MAX_TAG_SPREAD = 0.003   # [m] tag moved more than this across the view: arm not
 #                          distance along the view scatters by a few mm from frame to frame)
 MAX_JOINT_SPREAD = 0.01  # [rad]
 MIN_ROTATION_SPREAD = 0.25  # rotation_spread below which --fit-offset keeps the given offset
+JOINTS = ['waist', 'shoulder', 'elbow', 'forearm_roll', 'wrist_angle', 'wrist_rotate']
 
 
 def ask(prompt, interactive):
@@ -76,7 +83,7 @@ class Calibration:
         self.fit = None   # (T_base_camera, residuals)
 
     def link_pose(self, joints):
-        names = self.bot.arm.group_info.joint_names
+        names = JOINTS if self.bot is None else self.bot.arm.group_info.joint_names
         return self.geometry.link_transforms(dict(zip(names, joints)))[self.tag_link]
 
     def record(self, show):
@@ -205,6 +212,34 @@ def report(cal, tag_size, station, out):
     print(f'\nSaved to {out}')
 
 
+def refit(args):
+    """Recompute a saved calibration with other tag size / offset options."""
+    import yaml
+    from xsarm_scripts.supervisor.geometry import generate_urdf, RobotGeometry
+
+    with open(args.refit) as f:
+        saved = yaml.safe_load(f)
+    old_size = float(saved['tag_size'])
+    factor = args.tag_size / old_size
+    link = args.tag_link if '/' in args.tag_link else f'{args.robot_model}/{args.tag_link}'
+    if args.tag_offset is not None:
+        offset = args.tag_offset
+    elif link == saved.get('tag_link') and 'tag_offset' in saved and not args.fit_offset:
+        offset = saved['tag_offset']
+    else:
+        offset = TAG_IN_EE_ARM_LINK
+    geometry = RobotGeometry(generate_urdf(args.robot_model, args.robot_model))
+    cal = Calibration(None, None, None, saved['tag_id'], geometry, link, offset, args.fit_offset)
+    for p in saved['points']:
+        q = np.array(p['joints'], float)
+        cal.points.append({'camera': np.array(p['camera'], float) * factor, 'joints': q,
+                           'link': cal.link_pose(q)})
+    cal.refit()
+    print(f'Refit of {args.refit} ({saved.get("date")}, {len(cal.points)} points): tag size '
+          f'{old_size * 1000:.2f} -> {args.tag_size * 1000:.2f} mm')
+    report(cal, args.tag_size, saved.get('station'), args.out)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='Find the camera pose in the base frame from the AprilTag on the gripper.')
@@ -226,6 +261,9 @@ def main():
                              'ee_arm_link; the Interbotix tag mount is -0.017 0 0.04155)')
     parser.add_argument('--fit-offset', action='store_true',
                         help='estimate the tag offset too (turn the wrist a lot between points)')
+    parser.add_argument('--refit', metavar='FILE', default=None,
+                        help='recompute a saved calibration (no arm or camera needed) with the '
+                             'tag size and offset given; saved to --out')
     parser.add_argument('--robot-model', default='vx300s')
     parser.add_argument('--keep-torque', action='store_true',
                         help='do not switch the torque off (the arm is moved some other way, '
@@ -238,6 +276,9 @@ def main():
     from xsarm_scripts.supervisor import SupervisedManipulator
     from xsarm_scripts.supervisor.geometry import generate_urdf, RobotGeometry
 
+    if args.refit:
+        refit(args)
+        return
     interactive = sys.stdin.isatty()
     station = station_number(args.station)
     tag_id = args.tag_id if args.tag_id is not None else gripper_tag_id(station)
