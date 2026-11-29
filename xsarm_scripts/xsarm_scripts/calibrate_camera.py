@@ -29,7 +29,8 @@ import cv2
 import numpy as np
 
 from xsarm_scripts.vision.tags import (
-    CameraFeed, default_calibration_path, fit_rigid_transform, format_matrix, GRIPPER_TAG_SIZE,
+    CameraFeed, default_calibration_path, fit_rigid_transform, fit_scale, format_matrix,
+    GRIPPER_TAG_SIZE,
     gripper_tag_id, rpy_from_matrix, save_calibration, station_number, TAG_IN_EE_ARM_LINK)
 
 WINDOW = 'calibrate_camera'
@@ -130,6 +131,16 @@ def report(cal, tag_size, station, out):
     print(f'  position  x = {T[0, 3]:+.3f}, y = {T[1, 3]:+.3f}, z = {T[2, 3]:+.3f} m')
     print(f'  roll = {roll:+.1f}, pitch = {pitch:+.1f}, yaw = {yaw:+.1f} deg '
           '(R = Rz(yaw) Ry(pitch) Rx(roll))')
+    cam = np.array([p['camera'] for p in cal.points])
+    base = np.array([p['base'] for p in cal.points])
+    scale = fit_scale(cam, base)
+    depth = np.ptp(cam[:, 2])
+    print(f'\nScale check: best scale {scale:.3f} (1 is ideal); tag size '
+          f'{tag_size * 1000:.1f} mm, effective {scale * tag_size * 1000:.1f} mm')
+    if abs(scale - 1) > 0.015 and depth > 0.1:
+        print(f'WARNING: the camera sees distances {abs(scale - 1) * 100:.1f} % too '
+              f'{"long" if scale < 1 else "short"}. Measure the black square of the tag; if it '
+              f'is right, rerun with --tag-size {scale * tag_size:.4f}.')
     if cal.spread() < 0.03:
         print('WARNING: the points lie almost on a line; the rotation about that line is poorly '
               'determined. Add points away from it.')
@@ -147,6 +158,7 @@ def report(cal, tag_size, station, out):
         'position': [round(float(v), 4) for v in T[:3, 3]],
         'rpy_deg': [round(float(v), 2) for v in (roll, pitch, yaw)],
         'rms_error_mm': round(rms, 2),
+        'scale': round(scale, 4),
         'max_error_mm': round(float(errors.max()), 2),
         'points': [{'camera': [round(float(v), 5) for v in p['camera']],
                     'base': [round(float(v), 5) for v in p['base']],

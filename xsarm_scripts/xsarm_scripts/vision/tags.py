@@ -53,12 +53,15 @@ def default_calibration_path():
 class TagDetector:
     """Find tag36h11 tags in an image and estimate their pose in the camera frame."""
 
-    def __init__(self, camera_matrix, distortion, sizes, default_size=None):
+    def __init__(self, camera_matrix, distortion, sizes, default_size=None, upsample=2):
         """
         :param camera_matrix: 3x3 intrinsic matrix K
         :param distortion: distortion coefficients (OpenCV / plumb_bob order)
         :param sizes: dict tag ID -> edge of the black square [m]; other IDs are ignored
             unless `default_size` is given
+        :param upsample: enlarge the image by this factor before detecting. On real D455
+            frames this finds a tag 17-20 px across every time instead of 1 to 3 times in 10
+            (the 20 mm gripper tag is about 26 px at 0.5 m); it costs ~30 ms per 1280x720 frame
         """
         self.K = np.asarray(camera_matrix, float).reshape(3, 3)
         self.D = np.asarray(distortion, float).ravel()
@@ -66,7 +69,8 @@ class TagDetector:
         self.default_size = default_size
         self.dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
         self.parameters = cv2.aruco.DetectorParameters_create()
-        self.parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_APRILTAG
+        self.parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+        self.upsample = upsample
 
     def size_of(self, tag_id):
         return self.sizes.get(tag_id, self.default_size)
@@ -78,6 +82,9 @@ class TagDetector:
         :return: dict tag ID -> (4x4 pose of the tag in the camera frame, 4x2 image corners)
         """
         grey = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
+        if self.upsample != 1:
+            grey = cv2.resize(grey, None, fx=self.upsample, fy=self.upsample,
+                              interpolation=cv2.INTER_CUBIC)
         corners, ids, _ = cv2.aruco.detectMarkers(
             grey, self.dictionary, parameters=self.parameters)
         found = {}
@@ -91,7 +98,8 @@ class TagDetector:
             h = size / 2
             # corner order of the detector: top-left, top-right, bottom-right, bottom-left
             model = np.array([[-h, h, 0], [h, h, 0], [h, -h, 0], [-h, -h, 0]], float)
-            image_points = tag_corners.reshape(4, 2).astype(float)
+            # back to the original pixels (centre of pixel i at i, before and after resizing)
+            image_points = (tag_corners.reshape(4, 2).astype(float) + 0.5) / self.upsample - 0.5
             ok, rvec, tvec = cv2.solvePnP(
                 model, image_points, self.K, self.D, flags=cv2.SOLVEPNP_IPPE_SQUARE)
             if not ok:
@@ -143,6 +151,22 @@ def fit_rigid_transform(points_a, points_b):
     T[:3, :3] = R
     T[:3, 3] = cb - R @ ca
     return T, b - (a @ R.T + T[:3, 3])
+
+
+def fit_scale(points_a, points_b):
+    """
+    Scale s of the best similarity transform points_b ~= s R points_a + t (Umeyama).
+
+    For the camera calibration (a = camera, b = base) s < 1 means the camera puts the tag
+    too far away: the tag is smaller than the size given, or the edges are found slightly
+    inside the black square. The effective tag size is s times the size given.
+    """
+    a = np.asarray(points_a, float)
+    b = np.asarray(points_b, float)
+    a, b = a - a.mean(axis=0), b - b.mean(axis=0)
+    U, S, Vt = np.linalg.svd(a.T @ b)
+    d = np.sign(np.linalg.det(Vt.T @ U.T))
+    return float((S[0] + S[1] + d * S[2]) / (a ** 2).sum())
 
 
 def rpy_from_matrix(R):
