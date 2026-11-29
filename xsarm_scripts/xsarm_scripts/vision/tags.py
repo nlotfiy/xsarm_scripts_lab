@@ -63,21 +63,60 @@ class TagDetector:
         :param distortion: distortion coefficients (OpenCV / plumb_bob order)
         :param sizes: dict tag ID -> edge of the black square [m]; other IDs are ignored
             unless `default_size` is given
-        :param upsample: also detect on the image enlarged by this factor. On real D455
+        :param upsample: also search the image enlarged by this factor. On real D455
             frames that finds a tag 17-20 px across every time instead of 1 to 3 times in 10
             (the 20 mm gripper tag is about 26 px at 0.5 m), but it can miss a large tag that
-            the plain image shows, so both are searched: ~35 ms per 1280x720 frame
+            the plain image shows, so both are searched.
+        Searching runs without corner refinement (~30 ms per 1280x720 frame for both scales);
+        each tag found is then refined with the AprilTag method in an enlarged crop around it
+        (a few ms per tag). AprilTag refinement over the whole enlarged image would take
+        ~320 ms, leaving 3 frames per second. On rendered tags 20-60 px across AprilTag
+        refinement puts the tag within 0.4 mm (median) of the truth, sub-pixel 2.6 mm.
         """
         self.K = np.asarray(camera_matrix, float).reshape(3, 3)
         self.D = np.asarray(distortion, float).ravel()
         self.sizes = dict(sizes)
         self.default_size = default_size
         self.dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
-        self.parameters = cv2.aruco.DetectorParameters_create()
-        # on rendered tags 20-60 px across, AprilTag refinement on the enlarged image puts the
-        # tag within 0.4 mm (median) of the truth, sub-pixel refinement 2.6 mm
-        self.parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_APRILTAG
+        self.search = cv2.aruco.DetectorParameters_create()
+        self.search.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_NONE
+        self.refine = cv2.aruco.DetectorParameters_create()
+        self.refine.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_APRILTAG
+        self.upsample = upsample
         self.scales = [1] if upsample == 1 else [upsample, 1]
+
+    def _find(self, grey, scale, parameters, min_size=0):
+        """
+        Tags in `grey` enlarged by `scale`: id -> 4x2 corners in the pixels of `grey`.
+
+        `min_size` pads the enlarged image (replicating its border) to at least that many
+        pixels each way: OpenCV 4.5.4's AprilTag corner refinement never returns on some
+        small images (a 152x152 crop of a 20 px tag did), padded ones are fine.
+        """
+        scaled = grey if scale == 1 else cv2.resize(
+            grey, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+        pad = 0
+        if min_size:
+            pad = max(64, (min_size - min(scaled.shape[:2]) + 1) // 2)
+            scaled = cv2.copyMakeBorder(scaled, pad, pad, pad, pad, cv2.BORDER_REPLICATE)
+        found_corners, ids, _ = cv2.aruco.detectMarkers(
+            scaled, self.dictionary, parameters=parameters)
+        # back to the pixels of `grey` (centre of pixel i at i before and after resizing)
+        return {int(tag_id): (c.reshape(4, 2).astype(float) - pad + 0.5) / scale - 0.5
+                for c, tag_id in zip(found_corners, [] if ids is None else ids.ravel())}
+
+    def _refined(self, grey, tag_id, rough):
+        """Corners of one tag refined in an enlarged crop around it (rough ones if that fails)."""
+        side = np.linalg.norm(rough[0] - rough[2]) / np.sqrt(2)
+        margin = 0.6 * side + 8
+        x0, y0 = np.floor(rough.min(axis=0) - margin).astype(int)
+        x1, y1 = np.ceil(rough.max(axis=0) + margin).astype(int)
+        x0, y0 = max(x0, 0), max(y0, 0)
+        crop = grey[y0:y1 + 1, x0:x1 + 1]
+        refined = self._find(crop, self.upsample, self.refine, min_size=320).get(tag_id)
+        if refined is None or np.abs(refined + [x0, y0] - rough).max() > 0.25 * side:
+            return rough
+        return refined + [x0, y0]
 
     def size_of(self, tag_id):
         return self.sizes.get(tag_id, self.default_size)
@@ -89,16 +128,12 @@ class TagDetector:
         :return: dict tag ID -> (4x4 pose of the tag in the camera frame, 4x2 image corners)
         """
         grey = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        corners = {}  # tag id -> 4x2 corners in the original pixels; first scale found wins
+        corners = {}  # tag id -> rough 4x2 corners; first scale found wins
         for scale in self.scales:
-            scaled = grey if scale == 1 else cv2.resize(
-                grey, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-            found_corners, ids, _ = cv2.aruco.detectMarkers(
-                scaled, self.dictionary, parameters=self.parameters)
-            for tag_corners, tag_id in zip(found_corners, [] if ids is None else ids.ravel()):
-                # back to the original pixels (centre of pixel i at i before and after resizing)
-                corners.setdefault(
-                    int(tag_id), (tag_corners.reshape(4, 2).astype(float) + 0.5) / scale - 0.5)
+            for tag_id, c in self._find(grey, scale, self.search).items():
+                if self.size_of(tag_id) is not None:
+                    corners.setdefault(tag_id, c)
+        corners = {i: self._refined(grey, i, c) for i, c in corners.items()}
         found = {}
         for tag_id, image_points in corners.items():
             size = self.size_of(tag_id)

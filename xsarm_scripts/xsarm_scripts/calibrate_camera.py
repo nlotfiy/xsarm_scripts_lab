@@ -42,9 +42,12 @@ from xsarm_scripts.vision.tags import (
 
 WINDOW = 'calibrate_camera'
 MIN_POINTS = 4
-CAPTURE_TIME = 1.0       # [s] the tag and the joints are averaged over this long
-MIN_SIGHTINGS = 4        # frames with the tag needed within CAPTURE_TIME
-MAX_TAG_SPREAD = 0.003   # [m] tag moved more than this while recording: arm not still
+CAPTURE_TIME = 1.0       # [s] the tag and the joints are averaged over at least this long,
+MAX_CAPTURE_TIME = 2.5   # [s] and at most this long, until TARGET_SIGHTINGS frames had the tag
+TARGET_SIGHTINGS = 8
+MIN_SIGHTINGS = 4        # frames with the tag needed for a point
+MAX_TAG_SPREAD = 0.003   # [m] tag moved more than this across the view: arm not still (the
+#                          distance along the view scatters by a few mm from frame to frame)
 MAX_JOINT_SPREAD = 0.01  # [rad]
 MIN_ROTATION_SPREAD = 0.25  # rotation_spread below which --fit-offset keeps the given offset
 
@@ -77,11 +80,15 @@ class Calibration:
         return self.geometry.link_transforms(dict(zip(names, joints)))[self.tag_link]
 
     def record(self, show):
-        """Average the tag and the joints over CAPTURE_TIME; return an error string or None."""
+        """Average the tag and the joints over 1-2.5 s; return an error string or None."""
         seen, joints = [], []
         last = None
-        end = time.monotonic() + CAPTURE_TIME
-        while time.monotonic() < end:
+        start = time.monotonic()
+        while True:
+            elapsed = time.monotonic() - start
+            if elapsed > MAX_CAPTURE_TIME or \
+                    (elapsed > CAPTURE_TIME and len(seen) >= TARGET_SIGHTINGS):
+                break
             image, stamp = self.feed.latest()
             joints.append(self.bot.arm.get_joint_positions())
             if stamp != last and image is not None:
@@ -92,9 +99,10 @@ class Calibration:
                 show(image, found)
             time.sleep(0.02)
         if len(seen) < MIN_SIGHTINGS:
-            return f'the tag (id {self.tag_id}) was seen in {len(seen)} frames only'
+            return (f'the tag (id {self.tag_id}) was seen in {len(seen)} frames only, in '
+                    f'{MAX_CAPTURE_TIME:.1f} s; turn it more towards the camera')
         seen, joints = np.array(seen), np.array(joints)
-        if np.ptp(seen, axis=0).max() > MAX_TAG_SPREAD or \
+        if np.ptp(seen[:, :2], axis=0).max() > MAX_TAG_SPREAD or \
                 np.ptp(joints, axis=0).max() > MAX_JOINT_SPREAD:
             return 'the arm moved while recording; hold it still'
         q = joints.mean(axis=0)
