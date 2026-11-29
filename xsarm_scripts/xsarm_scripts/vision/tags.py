@@ -59,9 +59,10 @@ class TagDetector:
         :param distortion: distortion coefficients (OpenCV / plumb_bob order)
         :param sizes: dict tag ID -> edge of the black square [m]; other IDs are ignored
             unless `default_size` is given
-        :param upsample: enlarge the image by this factor before detecting. On real D455
-            frames this finds a tag 17-20 px across every time instead of 1 to 3 times in 10
-            (the 20 mm gripper tag is about 26 px at 0.5 m); it costs ~30 ms per 1280x720 frame
+        :param upsample: also detect on the image enlarged by this factor. On real D455
+            frames that finds a tag 17-20 px across every time instead of 1 to 3 times in 10
+            (the 20 mm gripper tag is about 26 px at 0.5 m), but it can miss a large tag that
+            the plain image shows, so both are searched: ~35 ms per 1280x720 frame
         """
         self.K = np.asarray(camera_matrix, float).reshape(3, 3)
         self.D = np.asarray(distortion, float).ravel()
@@ -70,7 +71,7 @@ class TagDetector:
         self.dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_APRILTAG_36h11)
         self.parameters = cv2.aruco.DetectorParameters_create()
         self.parameters.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
-        self.upsample = upsample
+        self.scales = [1] if upsample == 1 else [upsample, 1]
 
     def size_of(self, tag_id):
         return self.sizes.get(tag_id, self.default_size)
@@ -82,24 +83,24 @@ class TagDetector:
         :return: dict tag ID -> (4x4 pose of the tag in the camera frame, 4x2 image corners)
         """
         grey = image if image.ndim == 2 else cv2.cvtColor(image, cv2.COLOR_BGR2GRAY)
-        if self.upsample != 1:
-            grey = cv2.resize(grey, None, fx=self.upsample, fy=self.upsample,
-                              interpolation=cv2.INTER_CUBIC)
-        corners, ids, _ = cv2.aruco.detectMarkers(
-            grey, self.dictionary, parameters=self.parameters)
+        corners = {}  # tag id -> 4x2 corners in the original pixels; first scale found wins
+        for scale in self.scales:
+            scaled = grey if scale == 1 else cv2.resize(
+                grey, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+            found_corners, ids, _ = cv2.aruco.detectMarkers(
+                scaled, self.dictionary, parameters=self.parameters)
+            for tag_corners, tag_id in zip(found_corners, [] if ids is None else ids.ravel()):
+                # back to the original pixels (centre of pixel i at i before and after resizing)
+                corners.setdefault(
+                    int(tag_id), (tag_corners.reshape(4, 2).astype(float) + 0.5) / scale - 0.5)
         found = {}
-        if ids is None:
-            return found
-        for tag_corners, tag_id in zip(corners, ids.ravel()):
-            tag_id = int(tag_id)
+        for tag_id, image_points in corners.items():
             size = self.size_of(tag_id)
             if size is None:
                 continue
             h = size / 2
             # corner order of the detector: top-left, top-right, bottom-right, bottom-left
             model = np.array([[-h, h, 0], [h, h, 0], [h, -h, 0], [-h, -h, 0]], float)
-            # back to the original pixels (centre of pixel i at i, before and after resizing)
-            image_points = (tag_corners.reshape(4, 2).astype(float) + 0.5) / self.upsample - 0.5
             ok, rvec, tvec = cv2.solvePnP(
                 model, image_points, self.K, self.D, flags=cv2.SOLVEPNP_IPPE_SQUARE)
             if not ok:
