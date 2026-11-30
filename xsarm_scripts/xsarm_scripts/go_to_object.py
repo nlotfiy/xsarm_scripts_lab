@@ -8,7 +8,7 @@ Needs the driver, the camera and a camera calibration (`calibrate_camera`):
 
     ros2 launch xsarm_scripts arm.launch.py robot_model:=vx300s
     ros2 launch xsarm_scripts camera.launch.py
-    ros2 run xsarm_scripts go_to_object                 # 50 mm above the block's tag
+    ros2 run xsarm_scripts go_to_object                 # 80 mm above the block's tag
     ros2 run xsarm_scripts go_to_object --height 0.08 --tag 12
 
 The block tag is measured with the arm at its home pose, converted to the base frame with
@@ -16,7 +16,9 @@ the calibration, and the gripper is sent there pointing straight down, its finge
 across a pair of the block's sides (the pair that needs the least wrist rotation), at
 `--height` above the tag (the top of the block). The supervisor's own IK solves the pose.
 `--height` is measured from the gripper point (`ee_gripper_link`, between the finger pads)
-and the fingertips reach about 26 mm below it, so 0.05 leaves them about 24 mm above the block.
+and the fingertips reach about 26 mm below it, so the default 0.08 leaves them about 54 mm above
+the block: room for the camera's error and the arm's sag (not seen by the joints) before
+stepping down with d / -.
 
 Then, in the terminal:
     u / d    up / down 10 mm        + / -    up / down 2 mm
@@ -80,7 +82,7 @@ def grasp_pose(T_base_tag, pitch):
 def main():
     parser = argparse.ArgumentParser(
         description='Move the gripper above the block the camera sees.')
-    parser.add_argument('--height', type=float, default=0.05,
+    parser.add_argument('--height', type=float, default=0.08,
                         help='gripper point above the block tag [m] (default %(default)s)')
     parser.add_argument('--min-height', type=float, default=0.035,
                         help='never go lower than this above the tag [m] (default %(default)s; '
