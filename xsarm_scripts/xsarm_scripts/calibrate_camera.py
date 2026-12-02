@@ -31,6 +31,10 @@ tag size (the camera positions of the points scale with it) or tag offset:
 
     ros2 run xsarm_scripts calibrate_camera --refit ~/pick_place_lab/camera_calibration.yaml \
         --tag-size 0.0192
+    ros2 run xsarm_scripts calibrate_camera --refit ~/pick_place_lab/camera_calibration.yaml \
+        --drop 3          # without point 3 (numbered as in the report)
+
+Points dropped are left out of the file written; renumbered points follow.
 """
 
 import argparse
@@ -177,9 +181,12 @@ def report(cal, tag_size, station, out):
     if cal.spread() < 0.03:
         print('WARNING: the points lie almost on a line; the rotation about that line is poorly '
               'determined. Add points away from it.')
+    worst = int(errors.argmax()) + 1
     if errors.max() > 10:
-        worst = int(errors.argmax()) + 1
         print(f'WARNING: point {worst} is off by {errors.max():.0f} mm; consider undoing it.')
+    if len(errors) > MIN_POINTS and errors.max() > 2 * rms:
+        print(f'Point {worst} has the largest error ({errors.max():.1f} mm, rms {rms:.1f}); to '
+              f'leave it out: calibrate_camera --refit {out} --drop {worst}')
     spread = rotation_spread([p['link'] for p in cal.points])
     o = cal.offset * 1000
     print(f'\nTag centre in {cal.tag_link}: ({o[0]:+.1f}, {o[1]:+.1f}, {o[2]:+.1f}) mm, '
@@ -230,13 +237,22 @@ def refit(args):
         offset = TAG_IN_EE_ARM_LINK
     geometry = RobotGeometry(generate_urdf(args.robot_model, args.robot_model))
     cal = Calibration(None, None, None, saved['tag_id'], geometry, link, offset, args.fit_offset)
-    for p in saved['points']:
+    drop = set(args.drop or [])
+    bad = sorted(i for i in drop if not 1 <= i <= len(saved['points']))
+    if bad:
+        sys.exit(f'--drop {bad}: the file has points 1 to {len(saved["points"])}')
+    if len(saved['points']) - len(drop) < MIN_POINTS:
+        sys.exit(f'--drop would leave fewer than {MIN_POINTS} points')
+    for i, p in enumerate(saved['points'], 1):
+        if i in drop:
+            continue
         q = np.array(p['joints'], float)
         cal.points.append({'camera': np.array(p['camera'], float) * factor, 'joints': q,
                            'link': cal.link_pose(q)})
     cal.refit()
     print(f'Refit of {args.refit} ({saved.get("date")}, {len(cal.points)} points): tag size '
-          f'{old_size * 1000:.2f} -> {args.tag_size * 1000:.2f} mm')
+          f'{old_size * 1000:.2f} -> {args.tag_size * 1000:.2f} mm'
+          + (f', points {sorted(drop)} dropped (the rest renumbered)' if drop else ''))
     report(cal, args.tag_size, saved.get('station'), args.out)
 
 
@@ -264,6 +280,8 @@ def main():
     parser.add_argument('--refit', metavar='FILE', default=None,
                         help='recompute a saved calibration (no arm or camera needed) with the '
                              'tag size and offset given; saved to --out')
+    parser.add_argument('--drop', type=int, nargs='+', metavar='N', default=None,
+                        help='with --refit: leave out these points (numbers as in the report)')
     parser.add_argument('--robot-model', default='vx300s')
     parser.add_argument('--keep-torque', action='store_true',
                         help='do not switch the torque off (the arm is moved some other way, '
@@ -276,6 +294,8 @@ def main():
     from xsarm_scripts.supervisor import SupervisedManipulator
     from xsarm_scripts.supervisor.geometry import generate_urdf, RobotGeometry
 
+    if args.drop and not args.refit:
+        parser.error('--drop needs --refit FILE')
     if args.refit:
         refit(args)
         return
