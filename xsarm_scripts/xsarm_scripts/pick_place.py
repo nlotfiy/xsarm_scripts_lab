@@ -4,7 +4,7 @@
 Pick a block and drop it in the bin, from joint angles you computed with your own IK.
 
     ros2 run xsarm_scripts pick_place --init          # writes ~/pick_place_lab/pick_place.yaml
-    (fill in the joint angles in that file)
+    (fill in the joint angles in that file, or save them with `ik_verify`)
     ros2 launch xsarm_scripts arm.launch.py robot_model:=vx300s use_sim:=true   # try in sim
     ros2 run xsarm_scripts pick_place --step          # Enter before every move
     ros2 run xsarm_scripts pick_place                 # the whole sequence

@@ -38,7 +38,7 @@ setup(
             'find_block = xsarm_scripts.find_block:main',
             'pick_place = xsarm_scripts.pick_place:main',
             'go_to_object = xsarm_scripts.go_to_object:main',
-            'go_to_joints = xsarm_scripts.go_to_joints:main',
+            'ik_verify = xsarm_scripts.ik_verify:main',
         ],
     },
 )
