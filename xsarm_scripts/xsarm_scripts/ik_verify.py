@@ -49,6 +49,7 @@ import time
 import numpy as np
 
 from xsarm_scripts.keys import Keys
+from xsarm_scripts.pacing import go_home, go_joints as paced_joints, go_sleep, PACE
 from xsarm_scripts.pick_place import DEFAULT_FILE, JOINTS, TEMPLATE
 
 STEPS_MM = [1, 2, 5, 10, 20]
@@ -118,7 +119,10 @@ def main():
     parser.add_argument('--safe-z', type=float, default=0.20,
                         help='height [m] the gripper rises to, straight up, before going home '
                              '(default %(default)s)')
-    parser.add_argument('--moving-time', type=float, default=3.0)
+    parser.add_argument('--moving-time', type=float, default=3.0,
+                        help='shortest time of a move [s]; large moves (home, sleep, new angles) '
+                             f'are slower, the joint moving most at {PACE} rad/s on average '
+                             '(default %(default)s)')
     parser.add_argument('--robot-model', default='vx300s')
     args = parser.parse_args()
 
@@ -155,7 +159,7 @@ def main():
     def go_joints(q):
         print('  going to [' + ', '.join(f'{v:.4f}' for v in q) + '] rad', flush=True)
         try:
-            bot.arm.set_joint_positions(list(q), moving_time=args.moving_time)
+            paced_joints(bot, q, args.moving_time)
         except MotionRejected as rejection:
             print(f'  refused: {rejection}\n  the arm stays; try another IK solution (g)')
             return False
@@ -177,7 +181,7 @@ def main():
         return True
 
     try:
-        bot.arm.go_to_home_pose(moving_time=args.moving_time)
+        go_home(bot, args.moving_time)
         bot.gripper.release()
         if start is not None:
             go_joints(start)
@@ -252,8 +256,8 @@ def main():
                     print(KEYS_HELP, flush=True)
                 if moved:
                     keys.drop_pending()
-        bot.arm.go_to_home_pose(moving_time=args.moving_time)
-        bot.arm.go_to_sleep_pose(moving_time=args.moving_time)
+        go_home(bot, args.moving_time)
+        go_sleep(bot, args.moving_time)
     except MotionRejected as rejection:
         log.error(f'Stopped: {rejection}')
         sys.exit(1)

@@ -43,6 +43,7 @@ import numpy as np
 
 from xsarm_scripts.find_object import measure
 from xsarm_scripts.keys import Keys
+from xsarm_scripts.pacing import go_home, go_joints, go_sleep, PACE
 from xsarm_scripts.vision.tags import (
     BLOCK_TAG_SIZE, block_tag_ids, CameraFeed, default_calibration_path, format_matrix,
     load_calibration, station_number)
@@ -124,9 +125,10 @@ class Tuner:
         from xsarm_scripts.supervisor import MotionRejected
         roll, yaw = self.angles(position)
         try:
-            self.bot.arm.set_ee_pose_components(
+            q = self.bot.arm.set_ee_pose_components(
                 x=position[0], y=position[1], z=position[2], roll=roll, pitch=self.pitch,
-                yaw=yaw, moving_time=self.args.moving_time)
+                yaw=yaw, execute=False)
+            go_joints(self.bot, q, self.args.moving_time)
         except MotionRejected as rejection:
             print(f'  refused: {rejection}')
             if 'SUP_NO_SOLUTION' in str(rejection) and self.args.pitch > 45:
@@ -240,7 +242,9 @@ def main():
     parser.add_argument('--tag-size', type=float, default=BLOCK_TAG_SIZE,
                         help='edge of the black square of the block tags [m] '
                              '(default %(default)s)')
-    parser.add_argument('--moving-time', type=float, default=3.0)
+    parser.add_argument('--moving-time', type=float, default=3.0,
+                        help='shortest time of a move [s]; large moves are slower, the joint '
+                             f'moving most at {PACE} rad/s on average (default %(default)s)')
     parser.add_argument('--robot-model', default='vx300s')
     args = parser.parse_args()
 
@@ -271,7 +275,7 @@ def main():
         print(f'Station {station}, calibration {args.calibration}')
 
         def locate():
-            bot.arm.go_to_home_pose(moving_time=args.moving_time)
+            go_home(bot, args.moving_time)
             tag_id, T = block_in_base(feed, detector, T_base_camera, ids, args.tag)
             if tag_id is None:
                 print(f'  {T}; is the block in view and not under the arm?')
@@ -285,7 +289,7 @@ def main():
             if not tuner.lift():
                 print('  not going home from here: move the gripper up or away first')
                 return False
-            bot.arm.go_to_home_pose(moving_time=args.moving_time)
+            go_home(bot, args.moving_time)
             tuner.target = None
             return True
 
@@ -354,8 +358,8 @@ def main():
                     print(KEYS_HELP, flush=True)
                 if moved:
                     keys.drop_pending()
-        bot.arm.go_to_home_pose(moving_time=args.moving_time)
-        bot.arm.go_to_sleep_pose(moving_time=args.moving_time)
+        go_home(bot, args.moving_time)
+        go_sleep(bot, args.moving_time)
     except MotionRejected as rejection:
         log.error(f'Stopped: {rejection}')
         sys.exit(1)

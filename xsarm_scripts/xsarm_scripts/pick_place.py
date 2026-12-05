@@ -36,7 +36,7 @@ at_block: null        # gripper fingers around the block
 above_bin: null       # above the bin, high enough to clear its rim
 at_bin: null          # optional: lower into the bin before releasing (leave null to skip)
 
-moving_time: 2.0      # [s] per move; the supervisor slows down a move that is too fast
+moving_time: 2.0      # [s] shortest time of a move; large moves are slower (0.5 rad/s)
 """
 
 
@@ -73,6 +73,7 @@ def main():
     poses = load(args.file)
 
     from interbotix_common_modules.common_robot.robot import robot_shutdown, robot_startup
+    from xsarm_scripts.pacing import go_home, go_joints, go_sleep
     from xsarm_scripts.supervisor import MotionRejected, SupervisedManipulator
 
     bot = SupervisedManipulator(robot_model=args.robot_model)
@@ -90,10 +91,10 @@ def main():
     def go(name):
         q = [float(v) for v in poses[name]]
         step(f'move to {name} {[round(v, 3) for v in q]}',
-             lambda: bot.arm.set_joint_positions(q, moving_time=moving_time))
+             lambda: go_joints(bot, q, moving_time))
 
     try:
-        step('home pose', bot.arm.go_to_home_pose)
+        step('home pose', lambda: go_home(bot, moving_time))
         step('open the gripper', bot.gripper.release)
         go('above_block')
         go('at_block')
@@ -104,8 +105,8 @@ def main():
             go('at_bin')
         step('open the gripper', bot.gripper.release)
         go('above_bin')
-        step('home pose', bot.arm.go_to_home_pose)
-        step('sleep pose', bot.arm.go_to_sleep_pose)
+        step('home pose', lambda: go_home(bot, moving_time))
+        step('sleep pose', lambda: go_sleep(bot, moving_time))
         print('Done.')
     except MotionRejected as rejection:
         bot.get_node().get_logger().error(f'Stopped: {rejection}')
