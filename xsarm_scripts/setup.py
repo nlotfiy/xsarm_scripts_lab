@@ -35,6 +35,7 @@ setup(
             'supervised_demo = xsarm_scripts.supervised_demo:main',
             'calibrate_camera = xsarm_scripts.calibrate_camera:main',
             'find_object = xsarm_scripts.find_object:main',
+            'find_block = xsarm_scripts.find_block:main',
             'pick_place = xsarm_scripts.pick_place:main',
             'go_to_object = xsarm_scripts.go_to_object:main',
         ],
