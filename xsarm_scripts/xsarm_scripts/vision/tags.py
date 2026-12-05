@@ -294,8 +294,15 @@ class CameraFeed:
             CameraInfo, info_topic, self._on_info, qos_profile_sensor_data)
         self._executor = SingleThreadedExecutor()
         self._executor.add_node(self.node)
-        self._thread = threading.Thread(target=self._executor.spin, daemon=True)
+        self._thread = threading.Thread(target=self._spin, daemon=True)
         self._thread.start()
+
+    def _spin(self):
+        from rclpy.executors import ExternalShutdownException
+        try:
+            self._executor.spin()
+        except ExternalShutdownException:  # Ctrl+C: rclpy shut the context down
+            pass
 
     def _on_info(self, msg):
         if self.info is None:
