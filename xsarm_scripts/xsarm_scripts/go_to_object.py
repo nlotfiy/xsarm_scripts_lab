@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 
 """
-Move the gripper above a block found by the camera, then let the user move it freely to
-check the camera calibration and tune the pick (an instructor tool; the students compute
-their own joint angles).
+Move the gripper above a block found by the camera, then fine-tune its pose with single
+keys, and read the pose the gripper has there, T_base_ee.
 
 Needs the driver, the camera and a camera calibration (`calibrate_camera`):
 
@@ -15,29 +14,29 @@ Needs the driver, the camera and a camera calibration (`calibrate_camera`):
 The block tag is measured with the arm at its home pose and converted to the base frame with
 the calibration. The gripper goes to `--clearance` above the tag, then straight down to
 `--height` above it, pointing straight down, its fingers closing across a pair of the block's
-sides (the pair that needs the least wrist rotation). The supervisor's own IK solves every
-pose. Heights are those of the gripper point (`ee_gripper_link`, between the finger pads);
+sides. Heights are those of the gripper frame (`ee_gripper_link`, between the finger pads);
 the fingertips reach about 26 mm below it, so the default 0.08 leaves them about 54 mm above
-the block: room for the camera's error and the arm's sag (not seen by the joints) before
-stepping down.
+the block: room for the camera's error and the arm's sag before stepping down.
 
-Then type a command and Enter:
-    x+  x-  y+  y-  z+  z-   move one step along the base axes (x forward, y left, z up)
-    x 7   z -3               move that many mm
-    t+  t-   t 15            turn the fingers one step (5 deg) / that many deg
-    u  d                     up / down one step;   s 5   set the step to 5 mm
-    o  c                     open / close the gripper
-    p                        print the pose again
-    r                        lift, home, measure the block again, go back above it
-    q                        lift, home, sleep, quit
-The gripper is never sent lower than `--min-height` above the tag. After each move it prints
-where the gripper was sent, its offset from the block tag, where the joints say it is, and
-the joint angles (the form `pick_place.yaml` takes). Before going home it always rises
-straight up to `--clearance` above the tag, so it does not knock the block over.
+Fine-tuning, one key at a time (no Enter):
+    x  y  z      choose the axis to move along (base frame: x forward, y left, z up)
+    t            choose turning the fingers about the vertical
+    +  -         one step along / about the axis chosen (= works as +)
+    [  ]         smaller / larger step: 1, 2, 5, 10, 20 mm (turning: 1, 2, 5, 10, 15 deg)
+    o  c         open / close the gripper
+    p            print the pose again
+    r            lift, home, measure the block again, go back above it
+    q            lift, home, sleep, quit
+For example x + + + moves 3 steps forward, then z - - goes 2 steps down. Keys pressed while
+the arm moves are dropped. The gripper is never sent lower than `--min-height` above the
+tag. After each move it prints T_base_ee, the pose of the gripper frame in the base frame
+(from the joints commanded), its offset from the block tag, and where the joints really
+are (the arm droops a few mm under gravity). Before going home it always rises straight up
+to `--clearance` above the tag, so it does not knock the block over.
 """
 
 import argparse
-import re
+import os
 import sys
 import time
 
@@ -45,13 +44,14 @@ import numpy as np
 
 from xsarm_scripts.find_object import measure
 from xsarm_scripts.vision.tags import (
-    BLOCK_TAG_SIZE, block_tag_ids, CameraFeed, default_calibration_path, load_calibration,
-    station_number)
+    BLOCK_TAG_SIZE, block_tag_ids, CameraFeed, default_calibration_path, format_matrix,
+    load_calibration, station_number)
 
 FINGERTIP_DROP = 0.026  # [m] fingertips below ee_gripper_link with the gripper pointing down
-TURN_STEP = 5.0         # [deg]
-HELP = ('[x+/x-/y+/y-/z+/z- or "x 7" mm, t+/t- or "t 15" deg, u/d, s N step, o/c gripper, '
-        'p pose, r re-measure, q quit] ')
+STEPS_MM = [1, 2, 5, 10, 20]
+STEPS_DEG = [1, 2, 5, 10, 15]
+KEYS_HELP = ('keys: x y z axis, t turn, + - step, [ ] step size, o c gripper, p print, '
+             'r re-measure, q quit')
 
 
 def wrap(angle):
@@ -100,42 +100,52 @@ def grasp_jaw(T_base_tag):
                key=lambda jaw: abs(finger_roll(position, jaw)[0]))
 
 
-def parse(command, step, turn_step):
+class Keys:
     """
-    Return ('move', array dx dy dz [m]), ('turn', rad), ('step', m), (letter, None),
-    or None for a command not understood.
+    Single key presses from the terminal, without Enter (cbreak mode: Ctrl+C still works).
+    Without a terminal (input piped in), the characters of the input are the keys.
     """
-    command = command.strip().lower()
-    if command in ('u', 'd'):
-        return 'move', np.array([0.0, 0.0, step if command == 'u' else -step])
-    m = re.fullmatch(r'([xyzt])\s*([+-])', command) or \
-        re.fullmatch(r'([xyzt])\s+([+-]?\d+(?:\.\d*)?)', command)
-    if m:
-        axis, value = m.groups()
-        if value in ('+', '-'):
-            sign = 1 if value == '+' else -1
-            amount = sign * (turn_step if axis == 't' else step)
-        else:
-            amount = np.radians(float(value)) if axis == 't' else float(value) / 1000
-        if axis == 't':
-            return 'turn', amount
-        delta = np.zeros(3)
-        delta['xyz'.index(axis)] = amount
-        return 'move', delta
-    m = re.fullmatch(r's\s+(\d+(?:\.\d*)?)', command)
-    if m and float(m.group(1)) > 0:
-        return 'step', float(m.group(1)) / 1000
-    if command in ('o', 'c', 'p', 'r', 'q', ''):
-        return command, None
-    return None
+
+    def __init__(self, stream=sys.stdin):
+        self.stream = stream
+        self.fd = stream.fileno()
+        self.tty = os.isatty(self.fd)
+        self._saved = None
+
+    def __enter__(self):
+        if self.tty:
+            import termios
+            import tty
+            self._saved = termios.tcgetattr(self.fd)
+            tty.setcbreak(self.fd)
+        return self
+
+    def __exit__(self, *exc):
+        if self._saved is not None:
+            import termios
+            termios.tcsetattr(self.fd, termios.TCSADRAIN, self._saved)
+
+    def read(self):
+        """The next key; raises EOFError at the end of piped input."""
+        data = os.read(self.fd, 1)
+        if not data:
+            raise EOFError
+        return data.decode(errors='ignore')
+
+    def drop_pending(self):
+        """Forget keys pressed while the arm was moving."""
+        if self.tty:
+            import termios
+            termios.tcflush(self.fd, termios.TCIFLUSH)
 
 
 class Tuner:
     """The commanded gripper pose and the moves that change it."""
 
-    def __init__(self, bot, args):
+    def __init__(self, bot, args, fk):
         self.bot = bot
         self.args = args
+        self.fk = fk
         self.pitch = np.radians(args.pitch)
         self.down = abs(args.pitch - 90) < 1e-6
         self.T_tag = None
@@ -229,32 +239,28 @@ class Tuner:
 
     def report(self):
         time.sleep(0.5)  # let the arm settle before reading where it is
-        t = self.target
-        offset = (t - self.T_tag[:3, 3]) * 1000
-        roll, yaw = self.angles(t)
+        T = self.fk(self.bot.arm.get_joint_commands())
+        offset = (T[:3, 3] - self.T_tag[:3, 3]) * 1000
         measured = self.bot.arm.get_ee_pose()[:3, 3]
-        error = (measured - t) * 1000
-        joints = self.bot.arm.get_joint_positions()
+        sag = (measured - T[:3, 3]) * 1000
         tips = (f', fingertips about {offset[2] - FINGERTIP_DROP * 1000:.0f} mm above the block'
                 if self.down else '')
-        print(f'  gripper ({t[0]:+.4f}, {t[1]:+.4f}, {t[2]:+.4f}) m; from the tag '
-              f'({offset[0]:+.0f}, {offset[1]:+.0f}, {offset[2]:+.0f}) mm{tips}')
-        side = np.degrees(wrap(self.jaw - block_side(self.T_tag)))
-        print(f'  roll {np.degrees(roll):+.1f}, pitch {np.degrees(self.pitch):.0f}, yaw '
-              f'{np.degrees(yaw):+.1f} deg'
-              + (f'; fingers close along {side:+.0f} deg from the tag x axis'
-                 if self.down else ''))
-        print(f'  joints say ({measured[0]:+.4f}, {measured[1]:+.4f}, {measured[2]:+.4f}) m: '
-              f'{error[0]:+.1f}, {error[1]:+.1f}, {error[2]:+.1f} mm from the command '
-              '(arm sag is not seen here)')
-        print('  joints [rad]: [' + ', '.join(f'{q:.4f}' for q in joints) + ']')
+        print('\n  T_base_ee =')
+        print(format_matrix(T, indent='    '))
+        print(f'  from the block tag: ({offset[0]:+.0f}, {offset[1]:+.0f}, {offset[2]:+.0f}) mm'
+              + tips)
+        if self.down:
+            side = np.degrees(wrap(self.jaw - block_side(self.T_tag)))
+            print(f'  fingers close along {side:+.0f} deg from the tag x axis')
+        print(f'  the joints really are {sag[0]:+.1f}, {sag[1]:+.1f}, {sag[2]:+.1f} mm from it '
+              '(x, y, z)', flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(
         description='Move the gripper above the block the camera sees, then tune its pose.')
     parser.add_argument('--height', type=float, default=0.08,
-                        help='gripper point above the block tag at first [m] '
+                        help='gripper frame above the block tag at first [m] '
                              '(default %(default)s)')
     parser.add_argument('--min-height', type=float, default=0.035,
                         help='never go lower than this above the tag [m] (default %(default)s; '
@@ -262,8 +268,6 @@ def main():
     parser.add_argument('--clearance', type=float, default=0.12,
                         help='gripper height above the tag it comes down from and rises to '
                              'before going home [m] (default %(default)s)')
-    parser.add_argument('--step', type=float, default=0.010,
-                        help='step of x+/x-/... [m] (default %(default)s; "s N" changes it)')
     parser.add_argument('--tag', type=int, default=None,
                         help='block tag id (default: the lowest seen)')
     parser.add_argument('--pitch', type=float, default=90.0,
@@ -288,13 +292,16 @@ def main():
     ids = block_tag_ids(station)
 
     from interbotix_common_modules.common_robot.robot import robot_shutdown, robot_startup
+    from interbotix_xs_modules.xs_robot import mr_descriptions as mrd
     from xsarm_scripts.supervisor import MotionRejected, SupervisedManipulator
+    from xsarm_scripts.supervisor.ik import AnalyticIK
 
+    fk = AnalyticIK(getattr(mrd, args.robot_model)).fk
     bot = SupervisedManipulator(robot_model=args.robot_model)
     robot_startup()
     feed = CameraFeed('go_to_object_camera')
     log = bot.get_node().get_logger()
-    tuner = Tuner(bot, args)
+    tuner = Tuner(bot, args, fk)
     try:
         if not feed.wait_ready():
             sys.exit('No image from the camera. Is `ros2 launch xsarm_scripts camera.launch.py` '
@@ -325,37 +332,67 @@ def main():
         T_tag = locate()
         # with no block, or the first move refused, there is nothing to tune: park
         tuning = T_tag is not None and tuner.approach(T_tag)
-        step = args.step
-        while tuning:
-            command = parse(input(HELP), step, np.radians(TURN_STEP))
-            if command is None:
-                print('  not understood')
-                continue
-            kind, value = command
-            if kind in ('move', 'turn', 'p') and tuner.target is None:
-                print('  no block to work on: r measures again, q quits')
-            elif kind == 'move':
-                tuner.move(value)
-            elif kind == 'turn':
-                tuner.turn(value)
-            elif kind == 'step':
-                step = value
-                print(f'  step {step * 1000:.1f} mm')
-            elif kind == 'o':
-                bot.gripper.release()
-            elif kind == 'c':
-                bot.gripper.grasp()
-            elif kind == 'p':
-                tuner.report()
-            elif kind == 'r':
-                if lift_and_home():
-                    found = locate()
-                    if found is not None:
-                        T_tag = found
-                        tuner.approach(T_tag)
-            elif kind == 'q':
-                if lift_and_home():
-                    break
+        axis, size = 'z', 3  # STEPS_* index: 10 mm, 10 deg
+
+        def status():
+            if axis == 't':
+                return f'[turn fingers, step {STEPS_DEG[size]} deg]'
+            return f'[{axis} axis, step {STEPS_MM[size]} mm]'
+
+        with Keys() as keys:
+            if tuning:
+                print(KEYS_HELP)
+                print(status(), flush=True)
+            while tuning:
+                key = keys.read().lower()
+                moved = False
+                if key and key in 'xyzt':
+                    axis = key
+                    print(status(), flush=True)
+                elif key in ('+', '=', '-'):
+                    sign = -1 if key == '-' else 1
+                    if tuner.target is None:
+                        print('  no block to work on: r measures again, q quits')
+                    elif axis == 't':
+                        print(f'  turn {sign * STEPS_DEG[size]:+d} deg', flush=True)
+                        tuner.turn(np.radians(sign * STEPS_DEG[size]))
+                        moved = True
+                    else:
+                        delta = np.zeros(3)
+                        delta['xyz'.index(axis)] = sign * STEPS_MM[size] / 1000
+                        print(f'  {axis} {sign * STEPS_MM[size]:+d} mm', flush=True)
+                        tuner.move(delta)
+                        moved = True
+                    if moved:
+                        print(status(), flush=True)
+                elif key in ('[', ']'):
+                    size = max(0, size - 1) if key == '[' else min(len(STEPS_MM) - 1, size + 1)
+                    print(status(), flush=True)
+                elif key == 'o':
+                    bot.gripper.release()
+                    moved = True
+                elif key == 'c':
+                    bot.gripper.grasp()
+                    moved = True
+                elif key == 'p':
+                    if tuner.target is not None:
+                        tuner.report()
+                elif key == 'r':
+                    if lift_and_home():
+                        found = locate()
+                        if found is not None:
+                            T_tag = found
+                            tuner.approach(T_tag)
+                    moved = True
+                    print(status(), flush=True)
+                elif key == 'q':
+                    if lift_and_home():
+                        break
+                    moved = True
+                elif key in ('h', '?'):
+                    print(KEYS_HELP, flush=True)
+                if moved:
+                    keys.drop_pending()
         bot.arm.go_to_home_pose(moving_time=args.moving_time)
         bot.arm.go_to_sleep_pose(moving_time=args.moving_time)
     except MotionRejected as rejection:
