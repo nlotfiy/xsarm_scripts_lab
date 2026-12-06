@@ -41,21 +41,3 @@ class Keys:
         if self.tty:
             import termios
             termios.tcflush(self.fd, termios.TCIFLUSH)
-
-    def line(self, prompt):
-        """Read a whole line (with Enter), e.g. numbers; raises EOFError at the end of input."""
-        print(prompt, end='', flush=True)
-        if self.tty:
-            import termios
-            termios.tcsetattr(self.fd, termios.TCSADRAIN, self._saved)
-        try:
-            chars = []
-            while True:
-                c = self.read()
-                if c == '\n':
-                    return ''.join(chars)
-                chars.append(c)
-        finally:
-            if self.tty:
-                import tty
-                tty.setcbreak(self.fd)

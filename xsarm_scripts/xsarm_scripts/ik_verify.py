@@ -11,7 +11,8 @@ and get the joint angles and the pose T_base_ee of every pose you keep.
 Joint order: waist, shoulder, elbow, forearm_roll, wrist_angle, wrist_rotate. The arm goes
 home, then to the angles given. Every move goes through the arm supervisor: a configuration
 that would hit the table or the arm itself, or is outside the joint limits, is refused with
-the reason, and the arm stays where it is (try another of your IK solutions with g).
+the reason, and the arm stays where it is (quit with q and run again with another of your IK
+solutions).
 
 After every move it prints the joint angles and T_base_ee, the pose of the gripper frame
 (ee_gripper_link, between the finger pads; at the home pose x points forward along the
@@ -28,16 +29,14 @@ Keys (no Enter):
     [  ]         smaller / larger step: 1, 2, 5, 10, 20 mm (turning: 1, 2, 5, 10, 15 deg)
     o  c         open / close the gripper
     1 2 3 4      save the pose as above_block, at_block, above_bin, at_bin in pick_place.yaml
-    g            go to other joint angles (typed, then Enter), e.g. from your IK for the bin
-    p            print again
-    u            rise straight up to --safe-z (0.2 m) if lower
-    q            rise straight up to --safe-z, home, sleep, quit
+    q            rise straight up to --safe-z (0.2 m) if lower, home, sleep, quit
 Keys pressed while the arm moves are dropped. The block is not an obstacle the supervisor
 knows about: step down to it with small steps.
 
-Use: your IK for the pose above the block, then fine-tune down to the grasp (save 1 above
-it, 2 at it), then g with your IK for the pose above the bin (save 3, and 4 lower in the
-bin if you want). pick_place then runs the sequence from the saved angles.
+Use it twice. First with your IK's angles for the pose above the block: fine-tune it, save
+1, step down to the grasp, save 2, q. Then with your IK's angles for the pose above the bin:
+fine-tune, save 3 (and 4 lower in the bin if you want), q. pick_place then runs the sequence
+from the saved angles.
 """
 
 import argparse
@@ -56,8 +55,7 @@ STEPS_MM = [1, 2, 5, 10, 20]
 STEPS_DEG = [1, 2, 5, 10, 15]
 SAVE_KEYS = {'1': 'above_block', '2': 'at_block', '3': 'above_bin', '4': 'at_bin'}
 KEYS_HELP = ('keys: x y z axis, t turn, + - step, [ ] step size, o c gripper, '
-             '1 2 3 4 save (above_block, at_block, above_bin, at_bin), g new angles, p print, '
-             'u up, q quit')
+             '1 2 3 4 save (above_block, at_block, above_bin, at_bin), q quit, h help')
 
 
 def jog(T, axis, amount):
@@ -72,14 +70,6 @@ def jog(T, axis, amount):
     else:
         T['xyz'.index(axis), 3] += amount
     return T
-
-
-def parse_angles(text, unit):
-    """Six numbers from a line of text (commas or spaces), times `unit`; None if not six."""
-    values = re.findall(r'[+-]?(?:\d+(?:\.\d*)?|\.\d+)', text)
-    if len(values) != len(JOINTS):
-        return None
-    return [float(v) * unit for v in values]
 
 
 def save_pose(path, name, joints):
@@ -161,7 +151,8 @@ def main():
         try:
             paced_joints(bot, q, args.moving_time)
         except MotionRejected as rejection:
-            print(f'  refused: {rejection}\n  the arm stays; try another IK solution (g)')
+            print(f'  refused: {rejection}\n  the arm stays; quit (q) and run again with '
+                  'another of your IK solutions')
             return False
         report()
         return True
@@ -225,28 +216,11 @@ def main():
                 elif key in SAVE_KEYS:
                     save_pose(args.file, SAVE_KEYS[key], bot.arm.get_joint_commands())
                     print(f'  saved as {SAVE_KEYS[key]} in {args.file}', flush=True)
-                elif key == 'g':
-                    text = keys.line('  joint angles [' + ('deg' if args.deg else 'rad')
-                                     + '], 6 numbers, then Enter (empty: cancel): ')
-                    q = parse_angles(text, unit)
-                    if q is None:
-                        if text.strip():
-                            print('  need 6 numbers')
-                    else:
-                        go_joints(q)
-                    print(status(), flush=True)
-                    moved = True
                 elif key == 'o':
                     bot.gripper.release()
                     moved = True
                 elif key == 'c':
                     bot.gripper.grasp()
-                    moved = True
-                elif key == 'p':
-                    report()
-                elif key == 'u':
-                    if rise():
-                        report()
                     moved = True
                 elif key == 'q':
                     if rise():
