@@ -22,7 +22,7 @@ import yaml
 
 FAMILY = 'tag36h11'
 GRIPPER_TAG_SIZE = 0.020  # [m] edge of the black square
-BLOCK_TAG_SIZE = 0.025  # station 1's block tag 11 (Nima, 2026-11-29)
+BLOCK_TAG_SIZE = 0.045  # block tags printed 2026-12-07 on 65x65x75 mm blocks (was 0.025)
 IMAGE_TOPIC = '/camera/camera/color/image_raw'
 INFO_TOPIC = '/camera/camera/color/camera_info'
 

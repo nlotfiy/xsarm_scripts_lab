@@ -17,7 +17,7 @@ Everything goes in system locations (`/opt/ros/humble`, `/opt/interbotix_ws`,
 Re-run the same command after `git pull` to update.
 
 `--station S` sets `XSARM_STATION`: the AprilTag on this arm's gripper is id 10*S and the
-blocks are 10*S+1 to 10*S+9 (tag36h11; black square 20 mm on the gripper tag, 25 mm on the
+blocks are 10*S+1 to 10*S+9 (tag36h11; black square 20 mm on the gripper tag, 45 mm on the
 block tags; print at 100 %). The install also
 puts in the RealSense camera driver and its udev rules. The D455 must be on a USB 3 port **and
 cable**: `lsusb -t` must show it at 5000M; at 480M it enumerates but sends no frames.
