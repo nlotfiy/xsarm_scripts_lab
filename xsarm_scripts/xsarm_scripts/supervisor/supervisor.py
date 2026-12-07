@@ -429,6 +429,7 @@ class ArmSupervisor:
             return
         floor = self._measured_floor(measured)
         reach = self._measured_reach(measured)
+        start_clearance = self._start_clearance(start)
         self._over_current = [0] * len(self._over_current)
         began = time.monotonic()
         while True:
@@ -444,7 +445,8 @@ class ArmSupervisor:
             ahead = max(profile_fraction(t, moving_time, accel_time), t / moving_time)
             self._check_measured(
                 call, self._require_feedback(call), floor, reach,
-                [[s + (g - s) * f for s, g in zip(start, target)] for f in (behind, ahead)])
+                [[s + (g - s) * f for s, g in zip(start, target)] for f in (behind, ahead)],
+                start_clearance)
             time.sleep(min(self._monitor_period, moving_time - t))
 
     def _measured_floor(self, measured):
@@ -538,7 +540,11 @@ class ArmSupervisor:
             self._geometry, self._work_envelope, dict(zip(names, measured)), self._held)[0]
         return max(0.0, start) + self._envelope_tolerance
 
-    def _check_measured(self, call, measured, floor, reach, expected):
+    def _start_clearance(self, start):
+        """Clearance [m] of the commanded arm at the start of a move (None: no geometry)."""
+        return None if self._geometry is None else self._clearance(start)[0]
+
+    def _check_measured(self, call, measured, floor, reach, expected, start_clearance=None):
         """
         Stop a move in progress if the measured arm is not where the command puts it.
 
@@ -547,6 +553,9 @@ class ArmSupervisor:
         :param reach: from `_measured_reach` at the start of the move
         :param expected: joint position lists the command has passed through within the
             expected lag; each measured joint should lie in the range they span
+        :param start_clearance: clearance [m] of the command at the start of the move; a
+            rising arm may lag behind the command as long as it stays within the droop
+            allowance of this height
         :raises MotionRejected: with `SUP_FOLLOWING_ERROR`, `SUP_MEASURED_CLEARANCE` or
             `SUP_MEASURED_ENVELOPE`, after commanding a hold at the measured position
         """
@@ -564,8 +573,15 @@ class ArmSupervisor:
             # real vx300s), so waiting until it is near the table is too late. Stop as soon
             # as it is lower than the command explains by more than the droop the table
             # margin allows for, wherever that happens.
+            # On the arm, the shoulder sticks at the start of a lift out of a grasp at long
+            # reach: the command rose 21 mm before the arm moved (station 1, 2026-12-07). A
+            # rising arm that lags is no closer to the table than where it started, so it is
+            # measured against the lower of the command and the start; a move down is
+            # measured against the command as before.
             clearance, link = self._clearance(measured)
             commanded = min(self._clearance(joints)[0] for joints in expected)
+            if start_clearance is not None:
+                commanded = min(commanded, start_clearance)
             allowed = self._table_margin - self._measured_margin
             if clearance < floor - 0.001 or clearance < commanded - allowed - 0.001:
                 self._hold(measured)
@@ -1193,6 +1209,7 @@ class ArmSupervisor:
         window = math.ceil((wp_moving_time + self._following_lag) / wp_period) + 1
         measured = self._require_feedback('set_ee_cartesian_trajectory')
         floor, reach = self._measured_floor(measured), self._measured_reach(measured)
+        start_clearance = self._start_clearance(sent[0])
         self._over_current = [0] * len(self._over_current)
         arm.set_trajectory_time(wp_moving_time, wp_accel_time)
         try:
@@ -1203,7 +1220,8 @@ class ArmSupervisor:
                 measured = self._require_feedback('set_ee_cartesian_trajectory')
                 if self._monitor_period is not None:
                     self._check_measured(
-                        'set_ee_cartesian_trajectory', measured, floor, reach, sent[-window:])
+                        'set_ee_cartesian_trajectory', measured, floor, reach, sent[-window:],
+                        start_clearance)
                 sent.append(waypoint)
                 arm.joint_commands = list(waypoint)
                 arm.core.pub_group.publish(
