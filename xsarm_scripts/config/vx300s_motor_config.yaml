@@ -1,16 +1,28 @@
 # Motor config of the vx300s for the supervised arm: a copy of
-# interbotix_xsarm_control/config/vx300s.yaml with one change, read_failure_behavior: 1
-# (task 1.15 in docs/supervisor_steps.md). When the driver cannot read the motors (the USB
+# interbotix_xsarm_control/config/vx300s.yaml with three changes.
+#
+# 1. read_failure_behavior: 1 (task 1.15 in docs/supervisor_steps.md). When the driver cannot read the motors (the USB
 # adapter dropped off the bus, a motor lost power) it then publishes NaN joint states, which
 # the supervisor refuses to act on (SUP_NO_FEEDBACK). By default (0) it publishes whatever
 # the failed read left, with a fresh time stamp, which looks like a valid position.
+#
+# 2. Position_I_Gain: 200 on the shoulder and its shadow (upstream: none, so 0). With the
+# position P gain alone the shoulder stopped 0.057 rad short of a lift at 0.46 m reach
+# (SUP_NOT_ARRIVED, with and without a block); with I 200, set on both motors, it arrives
+# (station 1, 2026-12-07). The driver writes it at start-up when load_configs is true (the
+# default); it is a RAM register, lost at a power cycle.
+#
+# 3. sleep_positions where the arm rests on its cradle: the elbow settles 0.010 rad and
+# wrist_angle 0.002 rad past the upstream values (1.55, 0.8), and the motors pushed on
+# against the rest (the wrist shook; station 1, 2026-12-07).
+#
 # arm.launch.py passes this file as motor_configs. Keep the rest identical to the upstream
 # file; test/test_motor_config.py checks that it is.
 
 port: /dev/ttyDXL
 
 joint_order: [waist, shoulder, elbow, forearm_roll, wrist_angle, wrist_rotate, gripper]
-sleep_positions: [0, -1.85, 1.55, 0, 0.8, 0, 0]
+sleep_positions: [0, -1.85, 1.5601, 0, 0.8023, 0, 0]
 
 joint_state_publisher:
   update_rate: 100
@@ -58,6 +70,7 @@ motors:
     Min_Position_Limit: 841
     Max_Position_Limit: 2867
     Secondary_ID: 255
+    Position_I_Gain: 200
 
   shoulder_shadow:
     ID: 3
@@ -68,6 +81,7 @@ motors:
     Min_Position_Limit: 841
     Max_Position_Limit: 2867
     Secondary_ID: 2
+    Position_I_Gain: 200
 
   elbow:
     ID: 4

@@ -31,7 +31,7 @@ and on the way between them, and say so.
 
 ROBOT_MODEL = 'vx300s'
 JOINTS = ['waist', 'shoulder', 'elbow', 'forearm_roll', 'wrist_angle', 'wrist_rotate']
-SLEEP = [0.0, -1.85, 1.55, 0.0, 0.8, 0.0]
+SLEEP = [0.0, -1.85, 1.5601, 0.0, 0.8023, 0.0]  # motor config sleep_positions
 INTERACTIVE = sys.stdin.isatty()
 
 
